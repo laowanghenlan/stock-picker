@@ -587,12 +587,21 @@ _strong_cfg = _cfg().get("选股模式", {})
 STRONG_MODE = bool(_strong_cfg.get("强势票", True))          # 总开关，默认开
 STRONG_MIN_CHG = float(_strong_cfg.get("最低涨幅%", 2.0))    # 当日最低涨幅：只要强势上涨的
 STRONG_MIN_VR = float(_strong_cfg.get("最低量比", 1.0))      # 最低量比：放量优先
-# v1.67 放量滞涨排除筛子（视频量能知识：放量但价格推不动=冲高回落/长上影=派发嫌疑，剔除）。
-# 只有 STRONG_MODE 开启时生效；配置「选股模式→放量滞涨过滤」可关/调阈值，默认开。
-_stall_cfg = _strong_cfg.get("放量滞涨过滤", {})
-STALL_FILTER_ON = bool(_stall_cfg.get("启用", True))         # 默认开
-STALL_VR = float(_stall_cfg.get("放量量比", 1.5))            # 放量：量比≥1.5（视频1.5~2倍）
-STALL_CLOSE_POS = float(_stall_cfg.get("收盘位置上限", 0.4))  # 滞涨：收盘位置(收-低)/(高-低)≤0.4（收在当天振幅下40%=冲高回落）
+# v1.68 视频完整量价知识四象限筛子（位置决定性质）。替代 v1.67 只有一条、且无位置判定的版本。
+# 视频六条规则：①高位放量滞涨=出货→剔除 ②高位缩量上涨=动力衰竭→剔除 ③下跌初期缩量=没人接盘→剔除
+#              ④低位放量不涨=吸筹→保留(跟踪) ⑤低位缩量/地量=空头枯竭→保留(等反转) ⑥放量上涨=真金白银→保留
+# 关键：位置用历史K线算价格分位(近N日)，spot当日快照算不了；故判定移到 verify 阶段(有h)。
+# 配置「选股模式→量价四象限」可关/调阈值，默认开；仅 STRONG_MODE 开启时生效。
+_vpq_cfg = _strong_cfg.get("量价四象限", {})
+VPQ_FILTER_ON = bool(_vpq_cfg.get("启用", True))                    # 总开关，默认开
+VPQ_VOL_RATIO = float(_vpq_cfg.get("放量量比", 1.5))               # 放量：量比≥1.5
+VPQ_SHRINK_RATIO = float(_vpq_cfg.get("缩量量比", 0.7))            # 缩量：量比≤0.7（视频"比前几天明显小"）
+VPQ_WEAK_CLOSE = float(_vpq_cfg.get("收盘位置上限", 0.4))          # 收位≤0.4=收在当日振幅下段=冲高回落/涨不动
+VPQ_HIGH_POS = float(_vpq_cfg.get("高位分位", 0.7))                # 60日价格分位≥0.7=高位（连续大涨后）
+VPQ_LOW_POS = float(_vpq_cfg.get("低位分位", 0.3))                 # 60日价格分位≤0.3=低位（连续大跌后）
+VPQ_POS_WINDOW = int(_vpq_cfg.get("位置窗口日", 60))               # 位置分位回看天数
+# v1.67 旧常量名保留别名，防旧中间态引用报错（新逻辑不再用）
+STALL_FILTER_ON, STALL_VR, STALL_CLOSE_POS = VPQ_FILTER_ON, VPQ_VOL_RATIO, VPQ_WEAK_CLOSE
 STOP_LOSS_PCT = float(_risk.get("止损%", 0.05))
 TAKE_PROFIT_PCT = float(_risk.get("止盈%", 0.10))
 STOP_LOSS_PCT = STOP_LOSS_PCT  # 用 config 的覆盖
@@ -1021,20 +1030,17 @@ def screen_impl(max_price: float | None = None) -> pd.DataFrame:
             & (df["涨跌幅"] >= STRONG_MIN_CHG)            # 只要当日强势上涨的（涨停也放行）
             & (df["量比"] >= STRONG_MIN_VR)               # 放量优先，不设上限
         )
-        # v1.67 放量滞涨排除筛子（视频量能知识最后一道）：放量但价格推不动=冲高回落/长上影=派发嫌疑。
-        # 收盘位置=(收-低)/(高-低)：越接近0收在当天最低=冲高被砸回。放量+收位低→剔除。
-        # 边界：一字板/最高=最低时分母为0，收盘位置置1（视为最强封板，绝不误杀）；缺字段则该票不筛（降级放行）。
-        if STALL_FILTER_ON and {"最高", "最低", "最新价"}.issubset(df.columns):
+        # v1.68：收盘位置列在初筛只计算、不剔除。位置判定需要历史K线(60日价格分位)，
+        # spot 当日快照算不出"高位/低位"，无脑剔除会误杀"低位放量吸筹"(视频说要跟踪)。
+        # 真正的四象限剔除已移到 verify_impl（拿得到 h 历史K线）执行。
+        if {"最高", "最低", "最新价"}.issubset(df.columns):
             hi = pd.to_numeric(df["最高"], errors="coerce")
             lo = pd.to_numeric(df["最低"], errors="coerce")
             cl = pd.to_numeric(df["最新价"], errors="coerce")
             rng = (hi - lo)
-            close_pos = (cl - lo) / rng.where(rng > 0, np.nan)   # 分母<=0 → NaN
-            close_pos = close_pos.fillna(1.0)                     # 一字板/脏数据放行，不当滞涨
-            stall = (df["量比"] >= STALL_VR) & (close_pos <= STALL_CLOSE_POS)
-            mask = mask & ~stall.fillna(False)
+            close_pos = (cl - lo) / rng.where(rng > 0, np.nan)
             df = df.copy()
-            df["收盘位置"] = close_pos.round(3)                   # 供结果表透明展示
+            df["收盘位置"] = close_pos.fillna(1.0).round(3)       # 供结果表透明展示；一字板收位=1
     else:
         # v1.65 原逻辑（配置里关掉强势票模式即可回退）
         mask = (
@@ -1119,6 +1125,81 @@ def _fetch_one_news(cd):
         return news_and_announcements(cd)
     except Exception:
         return None
+
+
+def volume_price_quadrant(h, last_close, last_vol5, today_vr, close_pos) -> dict:
+    """v1.68 视频完整量价知识四象限判定（位置决定性质）。
+
+    输入：
+      h          历史日K DataFrame，需含 收盘/成交量（用来算位置分位=近N日在区间的位置）
+      last_close 当日最新价（快照）
+      last_vol5  前5日均量（快照量比的基准，仅备用作相对量判定；快照量比优先）
+      today_vr   今日量比（快照：今量/前5日均量）
+      close_pos  今日收盘位置=(收-低)/(高-低)，0~1
+    输出 dict：pos(位置分位)/tag(中文判定)/action(keep/drop)/reason
+    六条规则（来源：视频《成交量不会骗人》逐字稿）：
+      ① 高位放量滞涨 → 出货 → drop
+      ② 高位缩量上涨 → 动力衰竭 → drop
+      ③ 下跌初期缩量 → 没人接盘 → drop（需要"近期在跌"的位置证据）
+      ④ 低位放量不涨 → 吸筹 → keep(跟踪)
+      ⑤ 低位缩量/地量 → 空头枯竭 → keep(等反转)
+      ⑥ 放量上涨(其余) → 真金白银 → keep
+    边界：数据不足/异常一律 keep 降级放行，绝不因判定失败误杀。
+    """
+    out = {"pos": np.nan, "tag": "量价未知", "action": "keep", "reason": "数据不足"}
+    try:
+        if h is None or len(h) < 20 or "收盘" not in h.columns:
+            return out
+        cl = pd.to_numeric(h["收盘"], errors="coerce").dropna()
+        if len(cl) < 20:
+            return out
+        win = min(VPQ_POS_WINDOW, len(cl))
+        seg = cl.tail(win)
+        lo, hi = float(seg.min()), float(seg.max())
+        cp = float(last_close)
+        if not np.isfinite(cp) or hi <= lo:
+            return out
+        pos = (cp - lo) / (hi - lo)            # 0=区间最低(低位), 1=区间最高(高位)
+        pos = float(max(0.0, min(1.0, pos)))
+        vr = float(today_vr) if today_vr is not None and np.isfinite(today_vr) else np.nan
+        cpos = float(close_pos) if close_pos is not None and np.isfinite(close_pos) else np.nan
+        out["pos"] = round(pos, 3)
+
+        high = pos >= VPQ_HIGH_POS
+        low = pos <= VPQ_LOW_POS
+        volup = np.isfinite(vr) and vr >= VPQ_VOL_RATIO
+        shrink = np.isfinite(vr) and vr <= VPQ_SHRINK_RATIO
+        weak = np.isfinite(cpos) and cpos <= VPQ_WEAK_CLOSE   # 收位低=推不动/冲高回落
+
+        # ① 高位放量滞涨：连续大涨后（高位）+ 放量 + 收位低 → 主力出货
+        if high and volup and weak:
+            out.update(tag="高位放量滞涨", action="drop", reason="高位放量却收在低位=派发出货")
+            return out
+        # ② 高位缩量上涨：连续大涨后（高位）+ 缩量 + 收位高 → 买盘跟不上、动力衰竭
+        if high and shrink and not weak:
+            out.update(tag="高位缩量上涨", action="drop", reason="高位缩量上涨=动力衰竭易回落")
+            return out
+        # ③ 下跌初期缩量：位置已偏低但还没到地量区(0.3~0.6) + 缩量 + 收位低 → 没人接盘继续跌
+        if (VPQ_LOW_POS < pos < 0.6) and shrink and weak:
+            out.update(tag="下跌初期缩量", action="drop", reason="下跌途中缩量=无人接盘")
+            return out
+        # ④ 低位放量不涨：连续大跌后（低位）+ 放量 + 收位低 → 主力吸筹，保留跟踪
+        if low and volup and weak:
+            out.update(tag="低位放量吸筹", action="keep", reason="低位放量滞涨=吸筹，跟踪等方向明确")
+            return out
+        # ⑤ 低位缩量/地量：低位 + 缩量 → 空头枯竭，保留等反转
+        if low and shrink:
+            out.update(tag="低位缩量地量", action="keep", reason="低位缩量=空头力量枯竭，等放量反转")
+            return out
+        # ⑥ 放量上涨（其余放量且收在高位）→ 真金白银，保留
+        if volup and not weak:
+            out.update(tag="放量上涨", action="keep", reason="放量且收在高位=真金白银推升")
+            return out
+        # 其余中性：保留
+        out.update(tag="量价中性", action="keep", reason="未触发四象限任一剔除条件")
+        return out
+    except Exception:
+        return out
 
 
 def verify_impl(cands: pd.DataFrame, progress,
@@ -1255,6 +1336,14 @@ def verify_impl(cands: pd.DataFrame, progress,
                     return float(v) if v is not None and v == v else np.nan
                 except Exception:
                     return np.nan
+            # v1.68 视频完整量价四象限判定（位置决定性质）：用历史K线算60日位置分位，
+            # 结合当日量比+收盘位置，按视频六条规则给出 keep/drop。只在强势票模式+开关开启时判，
+            # 其余情况一律 keep（不影响 v1.65 原逻辑）。
+            if STRONG_MODE and VPQ_FILTER_ON:
+                _vpq = volume_price_quadrant(h, _snap("最新价"), np.nan,
+                                             _snap("量比"), _snap("收盘位置"))
+            else:
+                _vpq = {"pos": np.nan, "tag": "—", "action": "keep", "reason": "未启用"}
             rows.append({
                 "代码": code, "名称": r["名称"], "最新价": float(r["最新价"]),
                 "今日涨跌": float(r["涨跌幅"]), "量比": float(r["量比"]),
@@ -1267,7 +1356,11 @@ def verify_impl(cands: pd.DataFrame, progress,
                 "总市值": _snap("总市值"), "流通市值": _snap("流通市值"),
                 "隔夜涨跌%": (round((_snap("今开") / _snap("昨收") - 1) * 100, 2)
                             if _snap("昨收") > 0 else np.nan),
-                "收盘位置": _snap("收盘位置"),   # v1.67 放量滞涨筛子的收盘位置(收-低)/(高-低)，越高越强
+                "收盘位置": _snap("收盘位置"),   # 收盘位置(收-低)/(高-低)，越高越强
+                "量价位置分位": _vpq["pos"],       # v1.68 近60日价格分位：0=低位,1=高位
+                "量价判定": _vpq["tag"],           # v1.68 四象限判定标签
+                "量价动作": _vpq["action"],        # v1.68 keep/drop
+                "量价依据": _vpq["reason"],        # v1.68 判定理由（透明展示）
                 "扣费总收益": float(bs["总收益率"].rstrip("%")),
                 "胜率": float(bs["胜率"].rstrip("%")),
                 "最大回撤": float(bs["最大回撤"].rstrip("%")),
@@ -1535,6 +1628,11 @@ def pick_top3(res: pd.DataFrame, n: int = PICKS) -> pd.DataFrame:
         res["总分"] = res["强势分"]
         # 强势票仍要排雷，但不再要求历史回测"扣费总收益>0"（强势票历史回测常为负）
         res = res[~res["有雷"]]
+        # v1.68 视频四象限量价筛子：剔除 action=drop 的票
+        #（高位放量滞涨=出货/高位缩量上涨=衰竭/下跌初期缩量=无人接盘）；
+        # 低位放量吸筹、低位缩量地量、放量上涨这三类 keep 保留。缺列时降级不剔（防旧中间态）。
+        if VPQ_FILTER_ON and "量价动作" in res.columns:
+            res = res[res["量价动作"] != "drop"]
         res = res.sort_values("强势分", ascending=False)
         return res.head(n)
 
