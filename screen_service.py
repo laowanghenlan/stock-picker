@@ -15,7 +15,7 @@ import requests
 
 from data import (cninfo_risk_impl, get_history_impl, get_history_tx,
                   get_spot_impl, industry_map_impl, tushare_daily_basic)
-from strategy import backtest, calibrate_win_rate, generate_signals
+from strategy import backtest, calibrate_win_rate, generate_signals, price_limit_pct
 
 # 利空关键词：近7天新闻标题命中任一即视为"有雷"，直接排除
 NEG_KEYWORDS = ("减持", "立案", "退市", "处罚", "问询", "警示", "冻结", "失信",
@@ -610,6 +610,16 @@ ABN_ALERT_ON = bool(_abn_cfg.get("启用", True))                       # 总开
 ABN_DEV_THRESHOLD = float(_abn_cfg.get("异动偏离%", 20.0))            # 一般异动阈值：3日偏离≥20%
 ABN_SEVERE_THRESHOLD = float(_abn_cfg.get("严重异动偏离%", 30.0))     # 严重异动阈值：≥30%
 ABN_WINDOW = int(_abn_cfg.get("窗口日", 3))                           # 偏离累计窗口（交易日）
+# v1.70 封板状态标注（纯展示，不参与选股/打分/剔除）。
+# 用户问"开板后怎么判断是主力派发还是真出货" + "推送里把封板状态标出来"。
+# 用快照的 昨收/最高/最低/最新价 + price_limit_pct 算涨停价，标注四态：
+#   封板封死(买不到) / 开板回封(谨慎) / 触板回落(派发嫌疑) / 未触及涨停。
+# 注意：只标客观"当前形态"，不冒充能判"主力意图"——派发vs真出货需分时逐笔+封单数据，
+# 本地无此数据；"触板回落"仅按视频量价知识提示"抛压/派发嫌疑"，非确定性结论。
+_lu_cfg = _strong_cfg.get("封板状态标注", {})
+LU_STATE_ON = bool(_lu_cfg.get("启用", True))                          # 总开关，默认开
+LU_NEAR_PCT = float(_lu_cfg.get("触板容差%", 0.3))                     # 距涨停多少%内算"触板"
+LU_WEAK_CLOSE = float(_lu_cfg.get("派发收位上限", 0.4))                # 收位≤此值=触板回落收低位=派发嫌疑
 # v1.67 旧常量名保留别名，防旧中间态引用报错（新逻辑不再用）
 STALL_FILTER_ON, STALL_VR, STALL_CLOSE_POS = VPQ_FILTER_ON, VPQ_VOL_RATIO, VPQ_WEAK_CLOSE
 STOP_LOSS_PCT = float(_risk.get("止损%", 0.05))
@@ -1273,6 +1283,58 @@ def abnormal_move_alert(h, bench_series, last_close) -> dict:
         return out
 
 
+def limit_up_status(code, last, high, low, pre_close, close_pos) -> dict:
+    """v1.70 封板状态标注（纯展示，不参与选股/打分/剔除/排序）。
+
+    用快照的 昨收/最高/最低/最新价 + strategy.price_limit_pct 算涨停价，只标客观形态四态：
+      sealed   封板封死：现价≈涨停价 且 全天最低也≈涨停价（一字/封死，挂单排不进）
+      reopened 开板回封：现价≈涨停价 但 盘中最低明显低于涨停（打开过又封回，封单不稳）
+      broke    炸板回落：最高触及涨停 但 现价已明显低于涨停（抛压重/派发嫌疑）
+      normal   未触及涨停 → "—"
+    输出 dict：state/tag/note/limit_px。数据不足/异常一律 normal + "—"，绝不误报。
+
+    诚实边界：只标"当前形态"，不判"主力派发还是真出货"——两者需分时逐笔+封单数据，
+    本地快照只有开高低收，区分不了；"炸板回落"仅按视频量价知识提示派发嫌疑，非确定性结论。
+    """
+    out = {"state": "normal", "tag": "—", "note": "", "limit_px": np.nan}
+    try:
+        if not LU_STATE_ON:
+            return out
+        pre = float(pre_close)
+        if not np.isfinite(pre) or pre <= 0:
+            return out
+        limit_px = round(pre * (1.0 + price_limit_pct(code)), 2)
+        out["limit_px"] = limit_px
+        last, high, low = float(last), float(high), float(low)
+        if not all(np.isfinite(x) for x in (last, high, low)):
+            return out
+        near = limit_px * LU_NEAR_PCT / 100.0        # 距涨停的容差(绝对价)
+        touched = high >= limit_px - near            # 盘中最高曾触及涨停
+        if not touched:
+            return out                                # 未触及涨停：正常，不标注
+        at_limit = last >= limit_px - near            # 现价仍在涨停价附近
+        low_below = low < limit_px - near             # 盘中曾跌破涨停=打开过
+        if at_limit and not low_below:
+            out.update(state="sealed", tag="🔴封板封死·买不到",
+                       note=f"涨停价 {limit_px:.2f}，现价封在涨停且全天未打开，挂单基本排不进")
+            return out
+        if at_limit and low_below:
+            out.update(state="reopened", tag="🟠开板回封·谨慎",
+                       note=f"涨停价 {limit_px:.2f}，盘中打开过又回封，封单不稳、次日易低开")
+            return out
+        cp = float(close_pos) if close_pos is not None and np.isfinite(close_pos) else np.nan
+        if np.isfinite(cp) and cp <= LU_WEAK_CLOSE:
+            out.update(state="broke", tag="🔴炸板回落·派发嫌疑",
+                       note=f"涨停价 {limit_px:.2f} 曾触及但现价 {last:.2f} 回落、收位 {cp:.2f} 偏低="
+                            "抛压重/派发嫌疑（按视频量价知识提示，非确定性结论）")
+        else:
+            out.update(state="broke", tag="🟠炸板回落·观察",
+                       note=f"涨停价 {limit_px:.2f} 曾触及但现价 {last:.2f} 回落，需盯次日承接")
+        return out
+    except Exception:
+        return out
+
+
 def verify_impl(cands: pd.DataFrame, progress,
                 capital: float | None = None) -> pd.DataFrame:
     """第二步：对初筛候选逐只跑 MA5/20 金叉策略回测。
@@ -1425,6 +1487,9 @@ def verify_impl(cands: pd.DataFrame, progress,
                 _vpq = {"pos": np.nan, "tag": "—", "action": "keep", "reason": "未启用"}
             # v1.69 异动警示（纯展示）：近3日个股涨幅−沪深300同期=偏离值，≥20%标红、≥30%严重
             _abn = abnormal_move_alert(h, _bench_abn, _snap("最新价"))
+            # v1.70 封板状态标注（纯展示）：用快照开高低收+昨收判封死/开板回封/炸板回落/未触板
+            _lu = limit_up_status(code, _snap("最新价"), _snap("最高"), _snap("最低"),
+                                  _snap("昨收"), _snap("收盘位置"))
             rows.append({
                 "代码": code, "名称": r["名称"], "最新价": float(r["最新价"]),
                 "今日涨跌": float(r["涨跌幅"]), "量比": float(r["量比"]),
@@ -1444,6 +1509,8 @@ def verify_impl(cands: pd.DataFrame, progress,
                 "量价依据": _vpq["reason"],        # v1.68 判定理由（透明展示）
                 "3日偏离%": _abn["dev_pct"],       # v1.69 个股3日涨幅−沪深300同期，纯展示
                 "异动警示": _abn["tag"],           # v1.69 🔴异动/🔴严重异动/🔵急跌/—，不参与选股
+                "封板状态": _lu["tag"],            # v1.70 🔴封死买不到/🟠开板回封/🔴炸板回落/—，纯展示
+                "封板依据": _lu["note"],           # v1.70 判定依据（涨停价/是否打开/收位），透明展示
                 "扣费总收益": float(bs["总收益率"].rstrip("%")),
                 "胜率": float(bs["胜率"].rstrip("%")),
                 "最大回撤": float(bs["最大回撤"].rstrip("%")),

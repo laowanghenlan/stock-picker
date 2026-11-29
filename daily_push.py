@@ -62,7 +62,7 @@ IC_GATE = app.IC_GATE                                 # 训练期组合IC低于�
 
 
 # ---------- 版本号：与 app.py 的 APP_VERSION 保持同步 ----------
-APP_VERSION = "v1.69"   # 与 app.py 同步（v1.69 加股票异动警示标注列=纯展示,近3日个股涨幅−沪深300≥20%标🔴异动/≥30%严重/≤-20%🔵急跌,邮件文本版+HTML版渲染醒目告警,不参与选股/打分/剔除;与web共用screen_service.abnormal_move_alert一处同步,配置「选股模式→异动警示」默认开可关。前版 v1.68 按视频完整量价知识重做四象限筛子=位置决定性质六条规则,撤销v1.67无位置误杀低位吸筹票的bug,判定移到verify有历史K线阶段,web与邮件共用screen_service一处,配置「选股模式→量价四象限」默认开可关;全样本验证改善极小不承诺提高胜率。前版 v1.67 放量滞涨量能排除筛子=放量但收盘位置低的票在screen_service初筛剔除,web与邮件共用一处自动同步,配置「选股模式→放量滞涨过滤」默认开可关;全样本验证改善极小不承诺提高胜率。前版 v1.66 选股逻辑改强势票模式:候选池按涨幅排序(经app.STRONG_MODE开关),初筛/打分/门控的强势模式逻辑在screen_service与app.py,邮件端只改候选池排序一行、与web同口径。设配置选股模式/强势票=false回退v1.65。涨停封板买不到的事实不变、不承诺次日盈利。前版 v1.65 标题图标加细边框并与标题同排垂直居中=web端纯展示,numpy迷你图转PNG data URL内联带框HTML,flex对齐标题,邮件端零改动。前版 v1.64 标题曲线改回左上角迷你动态图标=web端纯展示,numpy小图标无坐标轴数据变则图变,撤掉plotly整行大图,邮件端零改动。前版 v1.63 标题曲线加专业坐标轴+删右边曲线=web端纯展示,plotly画带x/y坐标净值图替代numpy图,邮件端零改动。前版 v1.62 标题净值图标替代emoji、v1.61 标题区累计净值曲线=web端纯展示功能首屏自动加载,邮件端零改动。前版 v1.60 取长补短:①复盘表加超额%列(净收益−同期沪深300,纯展示);②行业硬分散(买入方案每行业最多1只,screen_service.dedup_by_industry在best_plan去重,配置strategy_config.json每行业最多1只默认开,web与邮件都走best_plan自动同步)。全样本验证降波动6.5%收益不变,研究脚本research_industry_diversification.py留档。策略打分/排序/候选池/选股主流程零改动。前版v1.59 复盘区外盘背景注脚=web端纯展示,只放复盘区做事后解释,不进打分/邮件;邮件端零改动。前版v1.58 题材冲刺开关=web端纯展示功能,默认关闭,不进邮件/不参与主打分;邮件端零改动。前版v1.57 早班cron提前4小时=北京04:00触发(UTC前一日20:00,0-4)/预热03:30,晚班不变;只改.github/workflows/daily_push.yml的schedule,本模块发信逻辑零改动。前版v1.56 周末云端流水线:weekend.yml周六周日09:00跑weekend_pipeline.py的train(重训模型)+predict(选股写周末预测存档.csv,archive=False不污染台账/不发邮件);本模块_ collect被周末predict复用,无需改动。前版v1.55 减持窗口90→60天,邮件端经reduce_label_impl默认参数自动同步,30天🔴分层不变;纯展示不改发信。前版v1.54 实盘台账改股票×交易日口径、新增T+1隔夜收益;v1.53 邮件也显示减持:build_plan_items批量查减持+文本/HTML两版渲染🔴新减持,失败降级—）
+APP_VERSION = "v1.70"   # 与 app.py 同步（v1.70 加封板状态标注=纯展示,快照算涨停价标🔴封板封死买不到/🟠开板回封/🔴炸板回落派发嫌疑/—未触板,邮件文本版+HTML版渲染醒目告警,与web共用screen_service.limit_up_status一处同步,配置「选股模式→封板状态标注」默认开可关,无法区分派发vs真出货;不参与选股/打分/剔除。前版 v1.69 加股票异动警示标注列=纯展示,近3日个股涨幅−沪深300≥20%标🔴异动/≥30%严重/≤-20%🔵急跌,邮件文本版+HTML版渲染醒目告警,不参与选股/打分/剔除;与web共用screen_service.abnormal_move_alert一处同步,配置「选股模式→异动警示」默认开可关。前版 v1.68 按视频完整量价知识重做四象限筛子=位置决定性质六条规则,撤销v1.67无位置误杀低位吸筹票的bug,判定移到verify有历史K线阶段,web与邮件共用screen_service一处,配置「选股模式→量价四象限」默认开可关;全样本验证改善极小不承诺提高胜率。前版 v1.67 放量滞涨量能排除筛子=放量但收盘位置低的票在screen_service初筛剔除,web与邮件共用一处自动同步,配置「选股模式→放量滞涨过滤」默认开可关;全样本验证改善极小不承诺提高胜率。前版 v1.66 选股逻辑改强势票模式:候选池按涨幅排序(经app.STRONG_MODE开关),初筛/打分/门控的强势模式逻辑在screen_service与app.py,邮件端只改候选池排序一行、与web同口径。设配置选股模式/强势票=false回退v1.65。涨停封板买不到的事实不变、不承诺次日盈利。前版 v1.65 标题图标加细边框并与标题同排垂直居中=web端纯展示,numpy迷你图转PNG data URL内联带框HTML,flex对齐标题,邮件端零改动。前版 v1.64 标题曲线改回左上角迷你动态图标=web端纯展示,numpy小图标无坐标轴数据变则图变,撤掉plotly整行大图,邮件端零改动。前版 v1.63 标题曲线加专业坐标轴+删右边曲线=web端纯展示,plotly画带x/y坐标净值图替代numpy图,邮件端零改动。前版 v1.62 标题净值图标替代emoji、v1.61 标题区累计净值曲线=web端纯展示功能首屏自动加载,邮件端零改动。前版 v1.60 取长补短:①复盘表加超额%列(净收益−同期沪深300,纯展示);②行业硬分散(买入方案每行业最多1只,screen_service.dedup_by_industry在best_plan去重,配置strategy_config.json每行业最多1只默认开,web与邮件都走best_plan自动同步)。全样本验证降波动6.5%收益不变,研究脚本research_industry_diversification.py留档。策略打分/排序/候选池/选股主流程零改动。前版v1.59 复盘区外盘背景注脚=web端纯展示,只放复盘区做事后解释,不进打分/邮件;邮件端零改动。前版v1.58 题材冲刺开关=web端纯展示功能,默认关闭,不进邮件/不参与主打分;邮件端零改动。前版v1.57 早班cron提前4小时=北京04:00触发(UTC前一日20:00,0-4)/预热03:30,晚班不变;只改.github/workflows/daily_push.yml的schedule,本模块发信逻辑零改动。前版v1.56 周末云端流水线:weekend.yml周六周日09:00跑weekend_pipeline.py的train(重训模型)+predict(选股写周末预测存档.csv,archive=False不污染台账/不发邮件);本模块_ collect被周末predict复用,无需改动。前版v1.55 减持窗口90→60天,邮件端经reduce_label_impl默认参数自动同步,30天🔴分层不变;纯展示不改发信。前版v1.54 实盘台账改股票×交易日口径、新增T+1隔夜收益;v1.53 邮件也显示减持:build_plan_items批量查减持+文本/HTML两版渲染🔴新减持,失败降级—）
 
 
 FONT = "-apple-system,'PingFang SC','Microsoft YaHei',Arial,sans-serif"
@@ -117,6 +117,9 @@ def build_plan_items(plan: pd.DataFrame, ranked: pd.DataFrame, capital: float) -
             # v1.69 异动警示（纯展示）：从 ranked 读，不参与选股/排序，与 web 同口径
             "3日偏离%": _num(code, "3日偏离%", default=float("nan")),
             "异动警示": str(src_map.get(code, {}).get("异动警示", "—") or "—"),
+            # v1.70 封板状态（纯展示）：从 ranked 读，不参与选股/排序，与 web 同口径
+            "封板状态": str(src_map.get(code, {}).get("封板状态", "—") or "—"),
+            "封板依据": str(src_map.get(code, {}).get("封板依据", "") or ""),
             "行业": str(src_map.get(code, {}).get("行业", "") or ""),
             "回测收益": _num(code, "扣费总收益"),
             "回测胜率": _num(code, "胜率"),
@@ -340,7 +343,8 @@ def _norm_pick(p: dict) -> dict:
     """补齐 ranked 派生的可选字段：网页端点没传 ranked 时这些字段缺失，统一补 None 表示"不展示" """
     return {**{"今日涨跌": None, "量比": None, "行业": "", "回测收益": None,
                "回测胜率": None, "最大回撤": None, "交易次数": None,
-               "股东减持": "—", "异动警示": "—", "3日偏离%": None}, **p}
+               "股东减持": "—", "异动警示": "—", "3日偏离%": None,
+               "封板状态": "—", "封板依据": ""}, **p}
 
 
 # ========== 纯文本版（不支持 HTML 的客户端兜底） ==========
@@ -386,7 +390,12 @@ def _render_text(d: dict) -> str:
         p = _norm_pick(p0)
         lines.append(f"【{p['名称']}】{p['代码']}" + (f" · {p['行业']}" if p["行业"] else "")
                      + (f" · 股东减持 {p['股东减持']}" if p.get("股东减持", "—") != "—" else "")
-                     + (f" · {p['异动警示']}" if str(p.get("异动警示", "—")).startswith("🔴") else ""))
+                     + (f" · {p['异动警示']}" if str(p.get("异动警示", "—")).startswith("🔴") else "")
+                     + (f" · {p['封板状态']}" if str(p.get("封板状态", "—")) != "—" else ""))
+        if str(p.get("封板状态", "—")) != "—":
+            lines.append(f"  ⚠️ 封板状态：{p['封板状态']}"
+                         + (f"（{p['封板依据']}）" if p.get("封板依据") else "")
+                         + " —— 封板封死基本买不到；开板回封/炸板回落请先核对盘口再挂单")
         chg = f"（今日 {p['今日涨跌']:+.2f}%）" if p["今日涨跌"] is not None else ""
         lines.append(
             f"  现价 {p['现价']:.2f} 元{chg} | 推荐价 {p['现价']:.2f} 元 | "
@@ -580,14 +589,27 @@ def _render_html(d: dict) -> str:
             _abn_html = f"<span style=\"font-size:11px;color:#d93025;font-weight:700;\"> · {_abn}</span>"
         elif _abn.startswith("🔵"):
             _abn_html = f"<span style=\"font-size:11px;color:#1a73e8;font-weight:400;\"> · {_abn}</span>"
+        # v1.70 封板状态：🔴封死/炸板红色、🟠开板回封橙色，与 web 同口径，纯展示
+        _lu = str(p.get("封板状态", "—") or "—")
+        _lu_html = ""
+        if _lu != "—":
+            _lu_color = "#d93025" if _lu.startswith("🔴") else "#BA7517"
+            _lu_html = (f"<span style=\"font-size:11px;color:{_lu_color};font-weight:700;\"> · {_lu}</span>")
         h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>"
                  f"<td style=\"font-size:16px;font-weight:700;color:#1f2328;\">{p['名称']}"
                  f"<span style=\"font-size:12px;color:#8b949e;font-weight:400;\"> {p['代码']}</span>"
                  + (f"<span style=\"font-size:11.5px;color:#8b949e;font-weight:400;\"> · {p['行业']}</span>"
                     if p["行业"] else "")
-                 + _reduce_html + _abn_html
+                 + _reduce_html + _abn_html + _lu_html
                  + f"</td><td align=\"right\" style=\"font-size:19px;font-weight:700;color:{chg_color};\">"
                  f"{p['现价']:.2f}{chg_html}</td></tr></table>")
+        if _lu != "—":
+            _lu_note = str(p.get("封板依据", "") or "")
+            h.append(f"<div style=\"margin-top:6px;padding:7px 10px;background:#fff4f4;"
+                     f"border-left:3px solid #d93025;border-radius:4px;font-size:11.5px;"
+                     f"color:{_lu_color};\">⚠️ 封板状态：<b>{_lu}</b>"
+                     + (f"　{_lu_note}" if _lu_note else "")
+                     + " —— 封板封死基本买不到；开板回封/炸板回落请先核对盘口再挂单</div>")
 
         # 推荐价 / 买入 / 投入 / 仓位 / 止损 / 止盈 / 盈亏比
         h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
