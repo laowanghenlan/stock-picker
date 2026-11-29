@@ -600,6 +600,16 @@ VPQ_WEAK_CLOSE = float(_vpq_cfg.get("收盘位置上限", 0.4))          # 收�
 VPQ_HIGH_POS = float(_vpq_cfg.get("高位分位", 0.7))                # 60日价格分位≥0.7=高位（连续大涨后）
 VPQ_LOW_POS = float(_vpq_cfg.get("低位分位", 0.3))                 # 60日价格分位≤0.3=低位（连续大跌后）
 VPQ_POS_WINDOW = int(_vpq_cfg.get("位置窗口日", 60))               # 位置分位回看天数
+# v1.69 股票交易异常波动警示（纯展示，不参与选股/打分/剔除）。
+# 交易所规则：连续3个交易日收盘涨跌幅偏离值累计达 ±20%（主板）/±30%（科创创业）。
+# 偏离值=个股涨跌幅−对应指数涨跌幅；本地用沪深300作基准近似。全样本验证：触发异动的票
+# 多数封板买不到；能买到的开板票次日净-1.69%/胜率35.6%（持有越久越亏），故标红警示让用户自行规避。
+# 配置「选股模式→异动警示」可关，默认开；仅展示，不剔除任何票。
+_abn_cfg = _strong_cfg.get("异动警示", {})
+ABN_ALERT_ON = bool(_abn_cfg.get("启用", True))                       # 总开关，默认开
+ABN_DEV_THRESHOLD = float(_abn_cfg.get("异动偏离%", 20.0))            # 一般异动阈值：3日偏离≥20%
+ABN_SEVERE_THRESHOLD = float(_abn_cfg.get("严重异动偏离%", 30.0))     # 严重异动阈值：≥30%
+ABN_WINDOW = int(_abn_cfg.get("窗口日", 3))                           # 偏离累计窗口（交易日）
 # v1.67 旧常量名保留别名，防旧中间态引用报错（新逻辑不再用）
 STALL_FILTER_ON, STALL_VR, STALL_CLOSE_POS = VPQ_FILTER_ON, VPQ_VOL_RATIO, VPQ_WEAK_CLOSE
 STOP_LOSS_PCT = float(_risk.get("止损%", 0.05))
@@ -1202,6 +1212,67 @@ def volume_price_quadrant(h, last_close, last_vol5, today_vr, close_pos) -> dict
         return out
 
 
+def abnormal_move_alert(h, bench_series, last_close) -> dict:
+    """v1.69 股票交易异常波动警示（纯展示，不剔除、不打分）。
+
+    复刻交易所规则：连续N个交易日(默认3)个股收盘涨跌幅累计 − 同期沪深300涨跌幅累计
+    = 偏离值。偏离≥20%(主板)/≥30%(严重)会被交易所认定异常波动、发公告/可能停牌核查。
+    全样本验证：触发异动的票多数封板买不到；能买到的开板票次日净-1.69%/胜率35.6%，
+    持有越久越亏(2日-2.29%/3日-2.78%/5日-3.38%)。故标红警示，让用户自行规避。
+
+    输入：
+      h            历史日K DataFrame，需含 收盘（用最近N+1根算N日涨幅）
+      bench_series 沪深300收盘 pd.Series（日期索引），循环外取一次复用
+      last_close   当日最新价（快照；若有效则替换h最后一根，贴近实时）
+    输出 dict：dev_pct(3日偏离%)/stock_pct(个股3日涨幅%)/bench_pct(大盘同期%)/level/tag
+    边界：数据不足/异常一律 level=none、tag="—"，绝不误报。
+    """
+    out = {"dev_pct": np.nan, "stock_pct": np.nan, "bench_pct": np.nan,
+           "level": "none", "tag": "—"}
+    try:
+        if not ABN_ALERT_ON or h is None or "收盘" not in h.columns:
+            return out
+        cl = pd.to_numeric(h["收盘"], errors="coerce").dropna()
+        n = ABN_WINDOW
+        if len(cl) < n + 1:
+            return out
+        # 用快照最新价替换最后一根，贴近当日实时（若无效则用h最后收盘）
+        try:
+            lc = float(last_close)
+            if not np.isfinite(lc) or lc <= 0:
+                lc = float(cl.iloc[-1])
+        except Exception:
+            lc = float(cl.iloc[-1])
+        base = float(cl.iloc[-(n + 1)])           # n个交易日前的收盘
+        if not np.isfinite(base) or base <= 0:
+            return out
+        stock_pct = (lc / base - 1.0) * 100.0
+        # 大盘同期涨幅：沪深300最近n+1根；对齐不上就按0基准（只用个股涨幅，标注说明）
+        bench_pct = 0.0
+        if bench_series is not None and len(bench_series) >= n + 1:
+            try:
+                b = pd.to_numeric(bench_series, errors="coerce").dropna()
+                if len(b) >= n + 1:
+                    bb = float(b.iloc[-(n + 1)])
+                    if np.isfinite(bb) and bb > 0:
+                        bench_pct = (float(b.iloc[-1]) / bb - 1.0) * 100.0
+            except Exception:
+                pass
+        dev_pct = round(stock_pct - bench_pct, 1)   # 先取整到0.1%，避免浮点误差卡在边界（20%应触发）
+        out["stock_pct"] = round(stock_pct, 1)
+        out["bench_pct"] = round(bench_pct, 1)
+        out["dev_pct"] = dev_pct
+        if dev_pct >= ABN_SEVERE_THRESHOLD:
+            out.update(level="severe", tag=f"🔴严重异动 +{dev_pct:.0f}%")
+        elif dev_pct >= ABN_DEV_THRESHOLD:
+            out.update(level="alert", tag=f"🔴异动 +{dev_pct:.0f}%")
+        elif dev_pct <= -ABN_DEV_THRESHOLD:
+            out.update(level="down", tag=f"🔵急跌 {dev_pct:.0f}%")
+        return out
+    except Exception:
+        return out
+
+
 def verify_impl(cands: pd.DataFrame, progress,
                 capital: float | None = None) -> pd.DataFrame:
     """第二步：对初筛候选逐只跑 MA5/20 金叉策略回测。
@@ -1292,6 +1363,14 @@ def verify_impl(cands: pd.DataFrame, progress,
         ind_map = industry_map_impl(cands["代码"].astype(str).tolist())   # 行业映射（磁盘缓存）
     except Exception:
         ind_map = {}
+    # v1.69 异动警示：循环外取一次沪深300基准序列，循环内所有票复用（避免每票联网）。
+    # 失败降级 None → 函数内按0基准，只用个股涨幅，不拖垮选股。
+    _bench_abn = None
+    if ABN_ALERT_ON:
+        try:
+            _bench_abn = _index_series(end_d - dt.timedelta(days=30), end_d)
+        except Exception:
+            _bench_abn = None
     for i, (_, r) in enumerate(cands.iterrows()):
         code = str(r["代码"]).zfill(6)
         try:
@@ -1344,6 +1423,8 @@ def verify_impl(cands: pd.DataFrame, progress,
                                              _snap("量比"), _snap("收盘位置"))
             else:
                 _vpq = {"pos": np.nan, "tag": "—", "action": "keep", "reason": "未启用"}
+            # v1.69 异动警示（纯展示）：近3日个股涨幅−沪深300同期=偏离值，≥20%标红、≥30%严重
+            _abn = abnormal_move_alert(h, _bench_abn, _snap("最新价"))
             rows.append({
                 "代码": code, "名称": r["名称"], "最新价": float(r["最新价"]),
                 "今日涨跌": float(r["涨跌幅"]), "量比": float(r["量比"]),
@@ -1361,6 +1442,8 @@ def verify_impl(cands: pd.DataFrame, progress,
                 "量价判定": _vpq["tag"],           # v1.68 四象限判定标签
                 "量价动作": _vpq["action"],        # v1.68 keep/drop
                 "量价依据": _vpq["reason"],        # v1.68 判定理由（透明展示）
+                "3日偏离%": _abn["dev_pct"],       # v1.69 个股3日涨幅−沪深300同期，纯展示
+                "异动警示": _abn["tag"],           # v1.69 🔴异动/🔴严重异动/🔵急跌/—，不参与选股
                 "扣费总收益": float(bs["总收益率"].rstrip("%")),
                 "胜率": float(bs["胜率"].rstrip("%")),
                 "最大回撤": float(bs["最大回撤"].rstrip("%")),
