@@ -581,6 +581,12 @@ ML_ENSEMBLE_ENABLED = bool(_ml_cfg.get("集成精筛", True))  # Stage3 三模�
 # 而实测基本面因子在训练面板100% NaN、ML只用5个价格因子，拉回来几乎不起作用。
 # 默认关闭，fundamentals={} → 基本面因子全NaN自动跳过。要用改 config「观测→拉取财报」=true。
 FETCH_FUNDAMENTAL = bool(_cfg().get("观测", {}).get("拉取财报", False))
+# v1.66 强势票模式（用户明确要求：剔除低波乖票、只选华胜天成/旋极信息/全筑股份那种当日强势放量的票）。
+# 默认开启；改 strategy_config.json「选股模式」即可回退到 v1.65 的低波回测逻辑，不用改源码。
+_strong_cfg = _cfg().get("选股模式", {})
+STRONG_MODE = bool(_strong_cfg.get("强势票", True))          # 总开关，默认开
+STRONG_MIN_CHG = float(_strong_cfg.get("最低涨幅%", 2.0))    # 当日最低涨幅：只要强势上涨的
+STRONG_MIN_VR = float(_strong_cfg.get("最低量比", 1.0))      # 最低量比：放量优先
 STOP_LOSS_PCT = float(_risk.get("止损%", 0.05))
 TAKE_PROFIT_PCT = float(_risk.get("止盈%", 0.10))
 STOP_LOSS_PCT = STOP_LOSS_PCT  # 用 config 的覆盖
@@ -997,17 +1003,31 @@ def screen_impl(max_price: float | None = None) -> pd.DataFrame:
     # 旧逻辑 `| df["代码"].isin(csi)` 让沪深300/中证500成分股无视价格上限，
     # 导致 100~500 元的高价股也进候选池（本地快照实测 230 只>50元、65只>100元），与"8~50元"设定矛盾。
     price_ok = df["最新价"].between(MIN_PRICE, max_price)
-    mask = (
-        board_ok
-        & ~df["代码"].isin(lhb)                           # 剔除近一月上过龙虎榜的游资爆炒股
-        & ~name.str.contains("ST|退", na=False)          # 剔除ST/退市股
-        & price_ok                                       # 价格严格限制在[下限,上限]，无指数成分豁免
-        & (df["成交额"] > 5e7)                            # 日成交额>5000万，保证能顺利卖出
-        & df["市盈率-动态"].between(0, 80)                # 剔除亏损股和泡沫股
-        & df["总市值"].between(3e9, 2e11)                 # 30亿~2000亿，避开微盘操纵股和超级大盘股
-        & df["涨跌幅"].between(-9, 7)                     # 剔除已涨停追不进去的、和跌停的
-        & df["量比"].between(0.5, 10)                     # 量能正常，剔除异常放量庄股
-    )
+    if STRONG_MODE:
+        # v1.66 强势票模式：用户要华胜天成/旋极信息/全筑股份那种当日强势放量的票。
+        # 反转 v1.65 所有"赶走强势票"的门槛——允许涨停、放量、高PE/亏损、龙虎榜游资票，
+        # 只保留最硬的安全底线：非ST/退市、价格带、成交额>5000万（买得起卖得出）。
+        mask = (
+            board_ok
+            & ~name.str.contains("ST|退", na=False)      # 仅剔除ST/退市
+            & price_ok                                   # 价格[下限,上限]
+            & (df["成交额"] > 5e7)                        # 日成交额>5000万，卖得出
+            & (df["涨跌幅"] >= STRONG_MIN_CHG)            # 只要当日强势上涨的（涨停也放行）
+            & (df["量比"] >= STRONG_MIN_VR)               # 放量优先，不设上限
+        )
+    else:
+        # v1.65 原逻辑（配置里关掉强势票模式即可回退）
+        mask = (
+            board_ok
+            & ~df["代码"].isin(lhb)                       # 剔除近一月上过龙虎榜的游资爆炒股
+            & ~name.str.contains("ST|退", na=False)      # 剔除ST/退市股
+            & price_ok                                   # 价格严格限制在[下限,上限]，无指数成分豁免
+            & (df["成交额"] > 5e7)                        # 日成交额>5000万，保证能顺利卖出
+            & df["市盈率-动态"].between(0, 80)            # 剔除亏损股和泡沫股
+            & df["总市值"].between(3e9, 2e11)             # 30亿~2000亿，避开微盘操纵股和超级大盘股
+            & df["涨跌幅"].between(-9, 7)                 # 剔除已涨停追不进去的、和跌停的
+            & df["量比"].between(0.5, 10)                 # 量能正常，剔除异常放量庄股
+        )
     return df[mask]
 
 
@@ -1478,6 +1498,26 @@ def pick_top3(res: pd.DataFrame, n: int = PICKS) -> pd.DataFrame:
     扣费收益占大头，胜率其次，趋势向上是必须条件（不满足扣大分）。
     v1.24：引入统计折扣（胜率不显著时对总分打折，避免把随机噪声当信号）。"""
     res = res.copy()
+    if STRONG_MODE:
+        # v1.66 强势票模式：用户要"只选强势票"，彻底抛弃历史回测收益/胜率打分
+        # （那套专挑低波动乖票，正是把华胜天成这类强势票赶走的根源）。
+        # 改用当日真实的强势特征做横截面百分位打分：涨幅为主、量能/换手/趋势为辅。
+        def _prank(col, w):
+            if col in res.columns and res[col].notna().any():
+                return res[col].rank(pct=True) * 100 * w
+            return pd.Series(0.0, index=res.index)
+        res["涨幅分"] = _prank("今日涨跌", 0.50)
+        res["量比分"] = _prank("量比", 0.20)
+        res["换手分"] = _prank("换手率", 0.15)
+        res["趋势分"] = res["趋势向上"].map({True: 100.0, False: 0.0}) * 0.15
+        res["强势分"] = res["涨幅分"] + res["量比分"] + res["换手分"] + res["趋势分"]
+        res["总分"] = res["强势分"]
+        # 强势票仍要排雷，但不再要求历史回测"扣费总收益>0"（强势票历史回测常为负）
+        res = res[~res["有雷"]]
+        res = res.sort_values("强势分", ascending=False)
+        return res.head(n)
+
+    # ===== v1.65 原打分逻辑（强势票模式关闭时回退） =====
     # 百分位打分（0~100），避免不同量纲直接相加
     res["收益分"] = res["扣费总收益"].rank(pct=True) * 100
     res["胜率分"] = res["胜率"].rank(pct=True) * 100
