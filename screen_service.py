@@ -587,6 +587,12 @@ _strong_cfg = _cfg().get("选股模式", {})
 STRONG_MODE = bool(_strong_cfg.get("强势票", True))          # 总开关，默认开
 STRONG_MIN_CHG = float(_strong_cfg.get("最低涨幅%", 2.0))    # 当日最低涨幅：只要强势上涨的
 STRONG_MIN_VR = float(_strong_cfg.get("最低量比", 1.0))      # 最低量比：放量优先
+# v1.67 放量滞涨排除筛子（视频量能知识：放量但价格推不动=冲高回落/长上影=派发嫌疑，剔除）。
+# 只有 STRONG_MODE 开启时生效；配置「选股模式→放量滞涨过滤」可关/调阈值，默认开。
+_stall_cfg = _strong_cfg.get("放量滞涨过滤", {})
+STALL_FILTER_ON = bool(_stall_cfg.get("启用", True))         # 默认开
+STALL_VR = float(_stall_cfg.get("放量量比", 1.5))            # 放量：量比≥1.5（视频1.5~2倍）
+STALL_CLOSE_POS = float(_stall_cfg.get("收盘位置上限", 0.4))  # 滞涨：收盘位置(收-低)/(高-低)≤0.4（收在当天振幅下40%=冲高回落）
 STOP_LOSS_PCT = float(_risk.get("止损%", 0.05))
 TAKE_PROFIT_PCT = float(_risk.get("止盈%", 0.10))
 STOP_LOSS_PCT = STOP_LOSS_PCT  # 用 config 的覆盖
@@ -1015,6 +1021,20 @@ def screen_impl(max_price: float | None = None) -> pd.DataFrame:
             & (df["涨跌幅"] >= STRONG_MIN_CHG)            # 只要当日强势上涨的（涨停也放行）
             & (df["量比"] >= STRONG_MIN_VR)               # 放量优先，不设上限
         )
+        # v1.67 放量滞涨排除筛子（视频量能知识最后一道）：放量但价格推不动=冲高回落/长上影=派发嫌疑。
+        # 收盘位置=(收-低)/(高-低)：越接近0收在当天最低=冲高被砸回。放量+收位低→剔除。
+        # 边界：一字板/最高=最低时分母为0，收盘位置置1（视为最强封板，绝不误杀）；缺字段则该票不筛（降级放行）。
+        if STALL_FILTER_ON and {"最高", "最低", "最新价"}.issubset(df.columns):
+            hi = pd.to_numeric(df["最高"], errors="coerce")
+            lo = pd.to_numeric(df["最低"], errors="coerce")
+            cl = pd.to_numeric(df["最新价"], errors="coerce")
+            rng = (hi - lo)
+            close_pos = (cl - lo) / rng.where(rng > 0, np.nan)   # 分母<=0 → NaN
+            close_pos = close_pos.fillna(1.0)                     # 一字板/脏数据放行，不当滞涨
+            stall = (df["量比"] >= STALL_VR) & (close_pos <= STALL_CLOSE_POS)
+            mask = mask & ~stall.fillna(False)
+            df = df.copy()
+            df["收盘位置"] = close_pos.round(3)                   # 供结果表透明展示
     else:
         # v1.65 原逻辑（配置里关掉强势票模式即可回退）
         mask = (
@@ -1247,6 +1267,7 @@ def verify_impl(cands: pd.DataFrame, progress,
                 "总市值": _snap("总市值"), "流通市值": _snap("流通市值"),
                 "隔夜涨跌%": (round((_snap("今开") / _snap("昨收") - 1) * 100, 2)
                             if _snap("昨收") > 0 else np.nan),
+                "收盘位置": _snap("收盘位置"),   # v1.67 放量滞涨筛子的收盘位置(收-低)/(高-低)，越高越强
                 "扣费总收益": float(bs["总收益率"].rstrip("%")),
                 "胜率": float(bs["胜率"].rstrip("%")),
                 "最大回撤": float(bs["最大回撤"].rstrip("%")),
